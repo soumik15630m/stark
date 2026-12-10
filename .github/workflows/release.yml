@@ -1,0 +1,98 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (must already exist, e.g. v1.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build signed APKs and publish release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve tag/version
+        id: ver
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Decode signing key
+        run: echo "${{ secrets.SIGNING_KEY_BASE64 }}" | base64 -d > app/stark-release.jks
+
+      - name: Write keystore.properties
+        run: |
+          cat > keystore.properties <<EOF
+          storeFile=app/stark-release.jks
+          storePassword=${{ secrets.KEYSTORE_PASSWORD }}
+          keyAlias=${{ secrets.KEY_ALIAS }}
+          keyPassword=${{ secrets.KEY_PASSWORD }}
+          EOF
+
+      - name: Build gmaps release APK
+        run: |
+          echo "MAPS_API_KEY=${{ secrets.MAPS_API_KEY }}" > secrets.properties
+          ./gradlew :app:assembleRelease --stacktrace
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/Stark-${{ steps.ver.outputs.tag }}-gmaps.apk"
+
+      - name: Build keyless (OSM) release APK
+        run: |
+          rm -f secrets.properties
+          ./gradlew :app:assembleRelease --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk "dist/Stark-${{ steps.ver.outputs.tag }}.apk"
+
+      - name: Clean up signing material
+        if: always()
+        run: rm -f app/stark-release.jks keystore.properties secrets.properties
+
+      - name: Compute checksums
+        id: sha
+        run: |
+          cd dist
+          echo "keyless=$(sha256sum "Stark-${{ steps.ver.outputs.tag }}.apk" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "gmaps=$(sha256sum "Stark-${{ steps.ver.outputs.tag }}-gmaps.apk" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          VERSION="${{ steps.ver.outputs.version }}"
+          NOTES_FILE="$(mktemp)"
+          cat > "$NOTES_FILE" <<EOF
+          Stark $VERSION
+
+          **Downloads** — install the one matching your build; both are the same signed app.
+          - Keyless / OpenStreetMap: Stark-$TAG.apk
+          - Google Maps: Stark-$TAG-gmaps.apk
+
+          **Checksums (SHA-256)**
+          Stark-$TAG.apk: ${{ steps.sha.outputs.keyless }}
+          Stark-$TAG-gmaps.apk: ${{ steps.sha.outputs.gmaps }}
+          EOF
+          gh release create "$TAG" \
+            dist/Stark-$TAG.apk \
+            dist/Stark-$TAG-gmaps.apk \
+            --title "Stark $VERSION" \
+            --notes-file "$NOTES_FILE" \
+            --repo "${{ github.repository }}"
