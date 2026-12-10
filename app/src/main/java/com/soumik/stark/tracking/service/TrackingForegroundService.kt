@@ -243,6 +243,7 @@ class TrackingForegroundService : LifecycleService() {
         try { com.google.android.gms.location.ActivityRecognition.getClient(this).requestActivityUpdates(20_000, activityPi()) } catch (_: Exception) {}
     }
 
+    @Suppress("MissingPermission")
     private fun removeActivityUpdates() {
         try { com.google.android.gms.location.ActivityRecognition.getClient(this).removeActivityUpdates(activityPi()) } catch (_: Exception) {}
     }
